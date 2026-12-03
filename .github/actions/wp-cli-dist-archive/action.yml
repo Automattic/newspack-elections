@@ -31,13 +31,15 @@ runs:
   using: "composite"
   steps:
     - name: Install WP CLI
+      # Pinned with the dist-archive command below. A new WP-CLI major can break the
+      # command: WP-CLI 3.0 broke releases that installed dist-archive-command v3.1.0.
       run: |
-        wget https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+        wget -O wp-cli.phar https://github.com/wp-cli/wp-cli/releases/download/v3.0.1/wp-cli-3.0.1.phar
         chmod +x wp-cli.phar
         sudo mv wp-cli.phar /usr/local/bin/wp
       shell: bash
     - name: Install Dist Archive Command for WP CLI
-      run: wp package install wp-cli/dist-archive-command:v3.1.0
+      run: wp package install wp-cli/dist-archive-command:v3.2.3
       shell: bash
     - name: Generate the Archive
       id: generate-archive
@@ -53,3 +55,29 @@ runs:
       id: get-file-name
       run: "echo filename=$(sed -E -e 's/^(Success: Created )//g' -e 's/zip \\(S.*/zip/g' <<< \"${{ steps.generate-archive.outputs.response }}\") >> $GITHUB_OUTPUT"
       shell: bash
+    - name: Reset directory permissions in the archive
+      # dist-archive-command 3.2 stores every directory in a zip as world-writable (777),
+      # and unzip creates them that way. Set them to 755, as earlier releases had.
+      if: inputs.format == 'zip'
+      run: |
+        archive="$INPUT_TARGET_PATH"
+        if [[ "$archive" != *.zip ]]; then
+          archive="${archive%/}/$ARCHIVE_FILENAME"
+        fi
+        php -r '
+          $zip = new ZipArchive();
+          if ( true !== $zip->open( $argv[1] ) ) {
+            fwrite( STDERR, "Could not open $argv[1]\n" );
+            exit( 1 );
+          }
+          for ( $i = 0; $i < $zip->numFiles; $i++ ) {
+            if ( "/" === substr( $zip->getNameIndex( $i ), -1 ) ) {
+              $zip->setExternalAttributesIndex( $i, ZipArchive::OPSYS_UNIX, 040755 << 16 );
+            }
+          }
+          $zip->close();
+        ' "$archive"
+      shell: bash
+      env:
+        INPUT_TARGET_PATH: ${{ inputs.target }}
+        ARCHIVE_FILENAME: ${{ steps.get-file-name.outputs.filename }}
